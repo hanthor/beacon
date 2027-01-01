@@ -69,6 +69,7 @@ export interface CallEvent {
   outcome: CallOutcome;
   timestamp: number;
   durationMs: number;
+  video?: boolean;
 }
 
 /** One attachment in our phone's answer to a backfill request: a fresh copy, still uploading, or gone. */

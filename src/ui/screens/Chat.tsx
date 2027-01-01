@@ -22,6 +22,7 @@ import { callablePeer, inCall, placeCall } from '../data/calls';
 import { chatColorClass, chatColorOf } from '../data/chat-colors';
 import { fmtDay, fmtMsgTime } from '../data/format';
 import * as store from '../data/store';
+import { videoSupported } from '../data/video-support';
 import type { Conversation, Message } from '../data/types';
 import { friendlyError, sendError } from '../errors';
 import { fmt, S } from '../strings';
@@ -171,9 +172,9 @@ export function ChatScreen(props: { convId: string; targetTs?: number }) {
 
   const callPeer = callablePeer(conv);
 
-  function startCall(peer: string): void {
+  function startCall(peer: string, video = false): void {
     if (inCall()) return toast(S.alreadyInCall);
-    placeCall(peer).catch((e) => toast(friendlyError(e)));
+    placeCall(peer, video).catch((e) => toast(friendlyError(e)));
   }
 
   function chatOptions(): void {
@@ -192,6 +193,7 @@ export function ChatScreen(props: { convId: string; targetTs?: number }) {
       canCompose && conv && !store.isSelfConv(conv) && { label: S.createPoll, onSelect: createPoll },
       DIVIDER,
       !!callPeer && !blocked && !request && !store.isSelfConv(conv) && { label: S.voiceCall, onSelect: () => startCall(callPeer) },
+      !!callPeer && !blocked && !request && !store.isSelfConv(conv) && videoSupported() && { label: S.videoCall, onSelect: () => startCall(callPeer, true) },
       pinned.length > 0 && { label: S.pinnedMessages, onSelect: showPinned },
       DIVIDER,
       conv && muteItem(conv),

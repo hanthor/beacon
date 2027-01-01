@@ -1,4 +1,4 @@
-/* RTP for a RingRTC 1:1 call: Opus audio and RingRTC's "RTP data" control messages, with the payload types and SSRCs RingRTC's V4 session descriptions fix. */
+/* RTP for a RingRTC 1:1 call: Opus audio, VP8 video (see `video.ts`), and RingRTC's "RTP data" control messages, with the payload types and SSRCs RingRTC's V4 session descriptions fix. */
 
 export const OPUS_PT = 102;
 export const RTP_DATA_PT = 101;
@@ -6,6 +6,19 @@ export const RTP_DATA_PT = 101;
 export const RTP_DATA_SSRC = 0xd;
 /** RingRTC `Rust_sessionDescriptionFromV4`: the caller's SSRCs are 1XXX and the callee's 2XXX; audio is base + 2. */
 export const audioSsrc = (caller: boolean) => (caller ? 1002 : 2002);
+/** RingRTC's `constants.h` payload types for VP8, its retransmissions, and the redundancy wrapper WebRTC puts around every video packet once it's negotiated. */
+export const VP8_PT = 108;
+export const VP8_RTX_PT = 118;
+export const RED_PT = 120;
+export const RED_RTX_PT = 121;
+export const ULPFEC_PT = 122;
+/** Video is base + 3, and its retransmissions base + 13. */
+export const videoSsrc = (caller: boolean) => audioSsrc(caller) + 1;
+export const videoRtxSsrc = (caller: boolean) => audioSsrc(caller) + 11;
+/** RingRTC's `VIDEO_ORIENTATION_EXT_ID`. */
+export const ORIENTATION_EXT = 4;
+/** Video uses a 90 kHz RTP clock (RFC 7741). */
+export const VIDEO_CLOCK_KHZ = 90;
 /** Opus always uses a 48 kHz RTP clock (RFC 7587). */
 export const OPUS_CLOCK = 48000;
 
@@ -47,6 +60,28 @@ export function parseRtp(b: Uint8Array): RtpPacket | null {
   }
   if (off > end) return null;
   return { marker: (b[1] & 0x80) !== 0, payloadType: b[1] & 0x7f, seq: v.getUint16(2), timestamp: v.getUint32(4), ssrc: v.getUint32(8), payload: b.subarray(off, end) };
+}
+
+/** The data of header extension `id` in the one-byte format (RFC 8285 section 4.2), or null. */
+export function rtpExtension(b: Uint8Array, id: number): Uint8Array | null {
+  if (b.length < 12 || !(b[0] & 0x10)) return null;
+  let off = 12 + 4 * (b[0] & 0x0f);
+  if (b.length < off + 4 || b[off] !== 0xbe || b[off + 1] !== 0xde) return null;
+  const end = off + 4 + 4 * ((b[off + 2] << 8) | b[off + 3]);
+  if (end > b.length) return null;
+  off += 4;
+  while (off < end) {
+    const len = (b[off] & 0x0f) + 1;
+    const found = b[off] >> 4;
+    if (!found) {
+      off++;
+      continue;
+    }
+    if (found === 15 || off + 1 + len > end) return null;
+    if (found === id) return b.subarray(off + 1, off + 1 + len);
+    off += 1 + len;
+  }
+  return null;
 }
 
 /** RTCP packet types are 192 to 223 in the second byte (RFC 5761 section 4), which no RTP payload type of this call collides with. */

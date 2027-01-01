@@ -1,17 +1,20 @@
-/* A voice call, drawn over whatever screen is showing while the call lasts. Incoming: Answer with OK or Call, Decline with the left softkey, End, or Back. In a call: the left softkey moves it between the earpiece and the speaker, OK mutes, and the right softkey or End hangs up. */
+/* A voice or video call, drawn over whatever screen is showing while the call lasts. Incoming: Answer with OK or Call, Decline with the left softkey, End, or Back. In a call: the left softkey moves it between the earpiece and the speaker, OK mutes, 5 turns the camera on or off, and the right softkey or End hangs up. */
 
 import { useEffect, useState } from 'preact/hooks';
 import { router, useKeys, useSoftkeys } from '../app/router';
 import { useTicker } from '../app/hooks';
 import { Avatar, type AvatarSubject } from '../components/Avatar';
+import { CallPictures } from '../components/CallVideo';
 import type { CallEndReason } from '../../engine';
-import { answerCall, callConversation, callView, closeCall, declineCall, hangUp, installCalls, onCallView, silenceRinging, toggleMute, toggleSpeaker, type CallView } from '../data/calls';
+import { answerCall, callConversation, callView, closeCall, declineCall, hangUp, installCalls, onCallView, silenceRinging, toggleCamera, toggleMute, toggleSpeaker, type CallView } from '../data/calls';
+import { hasFlip } from '../data/flip';
 import { fmtLength } from '../data/format';
 import { displayName } from '../data/store';
 import { fmt, S } from '../strings';
 
 /** How long the ended call stays on screen. */
 const ENDED_MS = 2500;
+const CAMERA_KEY = '5';
 
 function endText(reason: CallEndReason | null, name: string, view: CallView): string {
   if (view.problem === 'mic') return S.callNeedsMic;
@@ -44,7 +47,7 @@ function statusText(view: CallView, name: string): string {
   const c = view.call;
   switch (c.phase) {
     case 'incoming':
-      return S.incomingVoiceCall;
+      return c.video ? S.incomingVideoCall : S.incomingVoiceCall;
     case 'outgoing':
       return S.calling;
     case 'ringing':
@@ -89,6 +92,7 @@ export function CallScreen() {
     if (live) {
       if (e.key === 'SoftLeft') toggleSpeaker();
       else if (e.key === 'Enter') toggleMute();
+      else if (e.key === CAMERA_KEY) toggleCamera();
       else if (e.key === 'SoftRight' || e.key === 'EndCall') hangUp();
       // Back stays here: leaving the call screen would leave no way back to it.
       return true;
@@ -102,15 +106,35 @@ export function CallScreen() {
   const known = displayName(c.peer);
   const name = conv ? conv.name : known !== c.peer ? known : S.unknown;
   const subject: AvatarSubject = conv || { id: c.peer, type: 'direct', name };
+  const v = view.video;
+  const pictures = live && v && (v.remote || v.local) ? v : null;
+  const hint = phase === 'connected' && view.canVideo && (view.problem === 'camera' ? S.callNeedsCamera : c.localVideo ? S.cameraOffHint : (c.video || c.remoteVideo) && hasFlip() ? S.cameraFlipHint : S.cameraOnHint);
+  if (pictures) {
+    return (
+      <div class="call call-pictures" role="dialog">
+        <CallPictures remote={pictures.remote} local={pictures.local} rotation={pictures.rotation} />
+        <div class="call-over call-over-top">
+          <span class="call-over-name">{name}</span>
+          <span>{statusText(view, name)}</span>
+        </div>
+        <div class="call-over call-over-bottom">
+          {c.muted && <div>{S.youAreMuted}</div>}
+          {c.remoteMuted && <div>{fmt(S.peerMuted, { name })}</div>}
+          <div>{hint}</div>
+        </div>
+      </div>
+    );
+  }
   return (
     <div class="call" role="dialog">
-      <div class="hdr">{S.voiceCall}</div>
+      <div class="hdr">{c.video ? S.videoCall : S.voiceCall}</div>
       <div class="call-body">
         <Avatar conv={subject} size="lg" />
         <div class="call-name">{name}</div>
         <div class={'call-status' + (phase === 'ended' ? ' call-ended' : '')}>{statusText(view, name)}</div>
         {live && c.muted && <div class="call-flag">{S.youAreMuted}</div>}
         {live && c.remoteMuted && <div class="call-flag">{fmt(S.peerMuted, { name })}</div>}
+        {hint && <div class="call-flag">{hint}</div>}
       </div>
     </div>
   );

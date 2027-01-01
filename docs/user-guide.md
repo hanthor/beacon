@@ -7,6 +7,7 @@ Everything Beacon does, driven from the keypad. Installing and linking are in [S
 - [Inside a chat](#inside-a-chat)
 - [Media](#media)
 - [Voice calls](#voice-calls)
+- [Video calls](#video-calls)
 - [Starting a chat and searching](#starting-a-chat-and-searching)
 - [Chat settings, groups, and safety numbers](#chat-settings-groups-and-safety-numbers)
 - [Settings](#settings)
@@ -79,7 +80,7 @@ OK on a message opens its options. The first one is what the message is most lik
 - **Drafts**: text left in the message box stays with the chat until you send or clear it.
 - **Mentions**: in a group, **Mention** picks a member and sends a Signal mention.
 - **Emoji**: **Insert emoji** opens the picker; its **Options** has **Category** and **Skin tone**, which picks one of six tones for emoji that have them, reactions included.
-- **Notices**: calls, payments, reactions to your story, a changed safety number, group calls, disappearing message timer changes, and group changes (name, description, members, admins, invites, join requests, group link, and permissions) show as a line in the chat, for example **Dave added you**; when Signal doesn't say who made a group change, the line just says what changed. OK on one offers **Delete for me**, and on a safety number line **View safety number**. Voice calls show how they went, for example **Missed voice call** or **Outgoing voice call · 1:05** (see [Voice calls](#voice-calls)). Video calls, group calls, payments, and stories happen on your main phone, so their lines say so, for example **Video call. Answer it on your main phone.** A reply to your story shows as a message quoting **Story**.
+- **Notices**: calls, payments, reactions to your story, a changed safety number, group calls, disappearing message timer changes, and group changes (name, description, members, admins, invites, join requests, group link, and permissions) show as a line in the chat, for example **Dave added you**; when Signal doesn't say who made a group change, the line just says what changed. OK on one offers **Delete for me**, and on a safety number line **View safety number**. Voice calls show how they went, for example **Missed voice call** or **Outgoing voice call · 1:05** (see [Voice calls](#voice-calls)). Group calls, payments, and stories happen on your main phone, so their lines say so. A reply to your story shows as a message quoting **Story**.
 - **Group messages that didn't reach everyone**: when some members couldn't be sent a message, it says **Sent to some members** under it, and **Message details** says how many. In a group you left or were removed from, **You're no longer in this group.** takes the place of the message box.
 - **Groups where only admins can send** show **Only admins can send messages** in place of the message box.
 
@@ -142,6 +143,15 @@ Calls start on the earpiece. **Back** doesn't leave the call screen, so the call
 - With **Screen lock** on, a call still shows and can be answered without the PIN, and Beacon locks again as soon as the call ends.
 - Calls always go through Signal's relay servers, like Signal's **Always relay calls** setting, so the other person doesn't see your IP address.
 - A call doesn't move between networks: if the phone switches between Wi-Fi and mobile data during a call, the call ends and you need to call again.
+
+## Video calls
+
+On KaiOS 4.0, **Options → Video call** in a one-to-one chat starts a video call, and a call someone makes with video shows **Incoming video call**. Everything in [Voice calls](#voice-calls) applies, except that video calls start on the speaker.
+
+- Your camera stays off until you turn it on. Press **5** to turn it on or off, in a voice call too.
+- A flip phone's only camera is on the outside. **Close the phone during a video call** to turn the camera on and hold it facing you; the call keeps going on the speaker. Opening the phone turns the camera off again, unless you turned it on with **5**.
+- The other person's picture fills the screen, with yours in the corner. When their camera is off, you see their profile photo.
+- The picture gets less sharp when the connection is slow, so that the sound keeps going.
 
 ## Starting a chat and searching
 
@@ -248,8 +258,8 @@ Beacon doesn't support every Signal feature. This section lists what's missing o
 
 These won't be added, and Beacon points you to your main phone for them instead:
 
-- **Video calls**, which don't suit the phone's power or its single rear camera.
-- **Group calls**, voice or video. A group call shows as a line asking you to join it from your main phone; only one-to-one voice calls work in Beacon.
+- **Video calls on KaiOS 3.0 and 3.1.** Those versions can't encode video for a call, so a video call is answered as a voice call.
+- **Group calls**, voice or video. A group call shows as a line asking you to join it from your main phone; only one-to-one calls work in Beacon.
 - **Stories**. Stories your contacts post don't show at all; replies and reactions to yours show in the chat.
 - **Payments**. A payment shows as a line asking you to check your main phone.
 

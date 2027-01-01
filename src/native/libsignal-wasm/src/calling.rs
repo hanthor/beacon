@@ -1,4 +1,4 @@
-//! 1:1 voice call media: RingRTC's SRTP key agreement, SRTP with AEAD_AES_256_GCM (RFC 7714), and Opus.
+//! 1:1 voice call media: RingRTC's SRTP key agreement, SRTP and SRTCP with AEAD_AES_256_GCM (RFC 7714), and Opus.
 //!
 //! RingRTC disables DTLS and keys SRTP from an X25519 exchange carried in the offer and answer (RingRTC
 //! `src/rust/src/core/connection.rs` `negotiate_srtp_keys`); the offerer sends with the offer key and the answerer with
@@ -22,6 +22,9 @@ const SALT_LEN: usize = 12;
 const TAG_LEN: usize = 16;
 const HKDF_INFO_PREFIX: &[u8] = b"Signal_Calling_20200807_SignallingDH_SRTPKey_KDF";
 const MAX_PACKET: usize = 1500;
+const RTCP_HEADER_LEN: usize = 8;
+/// The E flag in SRTCP's trailing word; the other 31 bits are the index.
+const RTCP_ENCRYPTED: u32 = 1 << 31;
 
 fn srtp_error(e: impl std::fmt::Display) -> JsValue {
     js_error("SrtpError", e)
@@ -96,6 +99,12 @@ struct RecvState {
 struct SrtpContext {
     rtp_key: LessSafeKey,
     rtp_salt: [u8; SALT_LEN],
+    rtcp_key: LessSafeKey,
+    rtcp_salt: [u8; SALT_LEN],
+    /// The next SRTCP index to send; 31 bits on the wire.
+    rtcp_send: u32,
+    /// The highest SRTCP index received and the window behind it, or None before the first packet.
+    rtcp_recv: Option<(u32, u128)>,
     send_roc: HashMap<u32, (u32, u16)>,
     recv: HashMap<u32, RecvState>,
 }
@@ -108,7 +117,22 @@ impl SrtpContext {
         kdf(master_key, master_salt, 0x00, &mut session_key);
         kdf(master_key, master_salt, 0x02, &mut rtp_salt);
         let rtp_key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &session_key).map_err(|_| srtp_error("bad SRTP key"))?);
-        Ok(SrtpContext { rtp_key, rtp_salt, send_roc: HashMap::new(), recv: HashMap::new() })
+        let mut rtcp_salt = [0u8; SALT_LEN];
+        kdf(master_key, master_salt, 0x03, &mut session_key);
+        kdf(master_key, master_salt, 0x05, &mut rtcp_salt);
+        let rtcp_key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &session_key).map_err(|_| srtp_error("bad SRTCP key"))?);
+        Ok(SrtpContext { rtp_key, rtp_salt, rtcp_key, rtcp_salt, rtcp_send: 0, rtcp_recv: None, send_roc: HashMap::new(), recv: HashMap::new() })
+    }
+
+    /// RFC 7714 section 9.1: the SSRC and the 31-bit SRTCP index, XORed with the salt.
+    fn rtcp_nonce(&self, ssrc: &[u8], index: u32) -> Nonce {
+        let mut iv = [0u8; SALT_LEN];
+        iv[2..6].copy_from_slice(ssrc);
+        iv[8..12].copy_from_slice(&index.to_be_bytes());
+        for (b, s) in iv.iter_mut().zip(self.rtcp_salt.iter()) {
+            *b ^= s;
+        }
+        Nonce::assume_unique_for_key(iv)
     }
 
     fn nonce(&self, ssrc: u32, roc: u32, seq: u16) -> Nonce {
@@ -216,6 +240,61 @@ impl SrtpPair {
                 self.recv.recv.insert(ssrc, RecvState { roc, highest: seq, window: 1 });
             }
         }
+        Ok(out)
+    }
+
+    /// Encrypts one RTCP packet (or compound packet) as SRTCP (RFC 7714 section 9).
+    #[wasm_bindgen(js_name = protectRtcp)]
+    pub fn protect_rtcp(&mut self, packet: &[u8]) -> Result<Vec<u8>, JsValue> {
+        if packet.len() < RTCP_HEADER_LEN || packet.len() + TAG_LEN + 4 > MAX_PACKET {
+            return Err(srtp_error("bad RTCP packet size"));
+        }
+        let index = self.send.rtcp_send;
+        if index >= RTCP_ENCRYPTED {
+            return Err(srtp_error("SRTCP index used up"));
+        }
+        self.send.rtcp_send += 1;
+        let trailer = (RTCP_ENCRYPTED | index).to_be_bytes();
+        let nonce = self.send.rtcp_nonce(&packet[4..8], index);
+        let mut aad = [0u8; RTCP_HEADER_LEN + 4];
+        aad[..RTCP_HEADER_LEN].copy_from_slice(&packet[..RTCP_HEADER_LEN]);
+        aad[RTCP_HEADER_LEN..].copy_from_slice(&trailer);
+        let mut out = packet.to_vec();
+        let tag = self.send.rtcp_key.seal_in_place_separate_tag(nonce, Aad::from(aad), &mut out[RTCP_HEADER_LEN..]).map_err(|_| srtp_error("SRTCP encryption failed"))?;
+        out.extend_from_slice(tag.as_ref());
+        out.extend_from_slice(&trailer);
+        Ok(out)
+    }
+
+    /// Checks and decrypts one SRTCP packet, returning the plain RTCP packet. Rejects replays, forgeries, and unencrypted packets.
+    #[wasm_bindgen(js_name = unprotectRtcp)]
+    pub fn unprotect_rtcp(&mut self, packet: &[u8]) -> Result<Vec<u8>, JsValue> {
+        if packet.len() < RTCP_HEADER_LEN + TAG_LEN + 4 || packet.len() > MAX_PACKET {
+            return Err(srtp_error("bad SRTCP packet size"));
+        }
+        let (rest, trailer) = packet.split_at(packet.len() - 4);
+        let word = u32::from_be_bytes([trailer[0], trailer[1], trailer[2], trailer[3]]);
+        if word & RTCP_ENCRYPTED == 0 {
+            return Err(srtp_error("SRTCP packet isn't encrypted"));
+        }
+        let index = word & !RTCP_ENCRYPTED;
+        if let Some((highest, window)) = self.recv.rtcp_recv {
+            if index <= highest && (highest - index >= 128 || window & (1u128 << (highest - index)) != 0) {
+                return Err(srtp_error("replayed SRTCP packet"));
+            }
+        }
+        let nonce = self.recv.rtcp_nonce(&rest[4..8], index);
+        let mut aad = [0u8; RTCP_HEADER_LEN + 4];
+        aad[..RTCP_HEADER_LEN].copy_from_slice(&rest[..RTCP_HEADER_LEN]);
+        aad[RTCP_HEADER_LEN..].copy_from_slice(trailer);
+        let mut out = rest.to_vec();
+        let plain_len = self.recv.rtcp_key.open_in_place(nonce, Aad::from(aad), &mut out[RTCP_HEADER_LEN..]).map_err(|_| srtp_error("SRTCP authentication failed"))?.len();
+        out.truncate(RTCP_HEADER_LEN + plain_len);
+        self.recv.rtcp_recv = Some(match self.recv.rtcp_recv {
+            Some((highest, window)) if index <= highest => (highest, window | (1u128 << (highest - index))),
+            Some((highest, window)) => (index, if index - highest >= 128 { 1 } else { (window << (index - highest)) | 1 }),
+            None => (index, 1),
+        });
         Ok(out)
     }
 }

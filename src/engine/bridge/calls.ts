@@ -1,4 +1,4 @@
-/* 1:1 voice calls: the call manager wired to the account, Signal's relays, and libsignal's call keys and Opus codec. */
+/* 1:1 voice and video calls: the call manager wired to the account, Signal's relays, and libsignal's call keys and Opus codec. */
 
 import { uuidToBytes } from '../bytes';
 import {
@@ -10,7 +10,7 @@ import {
   type CallMessage,
 } from '../gen/SignalService_pb';
 import { host } from '../host';
-import { CallManager, type CallRecord, type CallState } from '../calling/manager';
+import { CallManager, type CallRecord, type CallState, type VideoSink } from '../calling/manager';
 import { CALL_SAMPLE_RATE, CallAudio, OPUS_BITRATE, OPUS_COMPLEXITY } from '../calling/media';
 import { fetchRelays, openRelay } from '../calling/relays';
 import { accountBasicAuth } from '../net/http';
@@ -34,15 +34,17 @@ function recordFrame(rec: CallRecord) {
       sourceUuid: rec.peer,
       sourceDevice: 1,
       timestamp: rec.timestamp,
-      callRecord: { callId: rec.callId, direction: rec.direction, outcome: rec.outcome, durationMs: rec.durationMs },
+      callRecord: { callId: rec.callId, direction: rec.direction, outcome: rec.outcome, durationMs: rec.durationMs, video: rec.video },
     },
   };
 }
 
 let ringsHere: (peer: string) => boolean = () => true;
+let videoHere = false;
 
 export const callManager = new CallManager({
   rings: (peer) => ringsHere(peer),
+  video: () => videoHere,
   async self() {
     const acc = await account();
     return { aci: acc.aci, deviceId: acc.deviceId };
@@ -72,7 +74,7 @@ export const callManager = new CallManager({
       conversationId: uuidToBytes(rec.peer),
       callId: BigInt(rec.callId),
       timestamp: BigInt(rec.timestamp),
-      type: SyncMessage_CallEvent_Type.AUDIO_CALL,
+      type: rec.video ? SyncMessage_CallEvent_Type.VIDEO_CALL : SyncMessage_CallEvent_Type.AUDIO_CALL,
       direction: rec.direction === 'incoming' ? SyncMessage_CallEvent_Direction.INCOMING : SyncMessage_CallEvent_Direction.OUTGOING,
       event: event === 'accepted' ? SyncMessage_CallEvent_Event.ACCEPTED : SyncMessage_CallEvent_Event.NOT_ACCEPTED,
     });
@@ -83,7 +85,7 @@ export const callManager = new CallManager({
 });
 
 export const callMethods = {
-  startCall: (peer: string) => callManager.startCall(peer),
+  startCall: (peer: string, video = false) => callManager.startCall(peer, video),
   acceptCall: () => callManager.accept(),
   declineCall: () => callManager.decline(),
   ignoreCall: () => callManager.ignore(),
@@ -97,6 +99,17 @@ export const callMethods = {
   /** The peer's audio for the speaker, or null while there is none. */
   callPull: () => callManager.pull(),
   callSampleRate: CALL_SAMPLE_RATE,
+  /** Turns our camera's video on or off in the call. */
+  setCallVideo: (on: boolean) => callManager.setVideo(on),
+  /** One encoded VP8 frame from our camera, captured at `ms`. */
+  callSendVideo: (data: Uint8Array, ms: number) => callManager.sendVideo(data, ms),
+  /** The decoder lost its place and needs a key frame. */
+  callRestartVideo: () => callManager.restartVideo(),
+  setCallVideoSink: (sink: VideoSink | null) => callManager.setVideoSink(sink),
+  /** Whether this phone can do video calls; off until the app says so. */
+  setCallVideoSupported: (on: boolean) => {
+    videoHere = on;
+  },
   /** Which callers ring here; the others' calls are missed without opening a relay. */
   setCallFilter: (fn: (peer: string) => boolean) => {
     ringsHere = fn;

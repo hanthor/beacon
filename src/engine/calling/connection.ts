@@ -1,4 +1,4 @@
-/* One call leg with one of the peer's devices: ICE through our TURN relay, SRTP, Opus audio, and RingRTC's RTP data messages (accepted, hangup, sender status), resent every second like RingRTC's Connection::tick. */
+/* One call leg with one of the peer's devices: ICE through our TURN relay, SRTP, Opus audio, VP8 video, and RingRTC's RTP data messages (accepted, hangup, sender status), resent every second like RingRTC's Connection::tick. */
 
 import { isFieldSet } from '@bufbuild/protobuf';
 
@@ -12,12 +12,16 @@ import {
   SenderStatusSchema,
 } from '../gen/rtp_data_pb';
 import { IceAgent } from './ice';
-import { audioSsrc, buildRtp, isRtcp, OPUS_CLOCK, OPUS_PT, parseRtp, RTP_DATA_PT, RTP_DATA_SSRC } from './rtp';
+import { parseRtcp } from './rtcp';
+import { audioSsrc, buildRtp, isRtcp, OPUS_CLOCK, OPUS_PT, parseRtp, RTP_DATA_PT, RTP_DATA_SSRC, videoRtxSsrc, videoSsrc } from './rtp';
+import { VIDEO_TICK_MS, type VideoFrame, VideoReceiver, VideoSender } from './video';
 
 /** The SRTP contexts from `libsignal.CallKeyPair.srtp`, or a stand-in in tests. */
 export interface Srtp {
   protectRtp(packet: Uint8Array): Uint8Array;
   unprotectRtp(packet: Uint8Array): Uint8Array;
+  protectRtcp(packet: Uint8Array): Uint8Array;
+  unprotectRtcp(packet: Uint8Array): Uint8Array;
   free?(): void;
 }
 
@@ -32,6 +36,12 @@ export interface ConnectionEvents {
   hangup(callId: bigint, type: Hangup_Type, deviceId: number): void;
   remoteAudio(enabled: boolean): void;
   audio(seq: number, timestamp: number, payload: Uint8Array): void;
+  /** The peer turned its camera or screen sharing on or off. */
+  remoteVideo(enabled: boolean): void;
+  videoFrame(frame: VideoFrame): void;
+  /** Our encoder should make a key frame next. */
+  wantVideoKey(): void;
+  videoBitrate(bps: number): void;
 }
 
 export class CallConnection {
@@ -44,6 +54,12 @@ export class CallConnection {
   private sendingAudio = false;
   private lastAudioAt = 0;
   private closed = false;
+  private audioEnabled = true;
+  private sender: VideoSender | null = null;
+  private receiver: VideoReceiver | null = null;
+  private remoteMaxBps = Infinity;
+  private sendingVideo = false;
+  private videoTimer: ReturnType<typeof setInterval> | null = null;
   stats = { sent: 0, received: 0, decryptFailures: 0 };
 
   constructor(
@@ -79,8 +95,72 @@ export class CallConnection {
   }
 
   sendAudioEnabled(enabled: boolean): void {
-    this.data.senderStatus = create(SenderStatusSchema, { id: this.callId, audioEnabled: enabled, videoEnabled: false, sharingScreen: false });
+    this.audioEnabled = enabled;
+    this.sendStatus();
+  }
+
+  /** Starts or stops our video, and tells the peer. */
+  setSendingVideo(on: boolean): void {
+    if (on && !this.sender) {
+      // One for the whole connection, even while the camera is off: the packet numbers make the encryption nonces, so they must never start over.
+      this.sender = new VideoSender({
+        ssrc: videoSsrc(this.weAreCaller),
+        send: (header, payload) => this.sendVideoPacket(buildRtp(header, payload)),
+        resend: (packet) => this.ice.send(packet),
+        wantKey: () => this.events.wantVideoKey(),
+        bitrate: (bps) => this.events.videoBitrate(bps),
+        now: Date.now,
+      });
+      this.sender.setLimit(this.remoteMaxBps);
+    }
+    if (on && !this.sendingVideo) {
+      this.sender!.resume();
+      this.events.videoBitrate(this.sender!.bitrate);
+    }
+    this.sendingVideo = on;
+    this.sendStatus();
+  }
+
+  /** One of our encoded frames, captured at `ms`. */
+  sendVideo(data: Uint8Array, ms: number): void {
+    if (this.sender && this.sendingVideo && this.sendingAudio && !this.closed && this.ice.connected) this.sender.send(data, ms);
+  }
+
+  /** The most the peer wants to receive, from its offer or answer, or later over RTP data. */
+  setRemoteMaxBitrate(bps: number): void {
+    if (!(bps > 0)) return;
+    this.remoteMaxBps = bps;
+    if (this.sender) this.sender.setLimit(bps);
+  }
+
+  /** The app's decoder needs a fresh key frame. */
+  restartVideo(): void {
+    if (this.receiver) this.receiver.restart();
+  }
+
+  videoStats(): string {
+    return [this.receiver && `video in ${JSON.stringify(this.receiver.stats)}`, this.sender && `video out ${JSON.stringify(this.sender.stats)} at ${this.sender.bitrate}`].filter(Boolean).join(', ');
+  }
+
+  private sendStatus(): void {
+    this.data.senderStatus = create(SenderStatusSchema, { id: this.callId, audioEnabled: this.audioEnabled, videoEnabled: this.sendingVideo, sharingScreen: false });
     this.sendData();
+  }
+
+  private setReceivingVideo(on: boolean): void {
+    if (on === !!this.receiver) return;
+    this.receiver = on
+      ? new VideoReceiver({
+          localSsrc: videoSsrc(this.weAreCaller),
+          remoteSsrc: videoSsrc(!this.weAreCaller),
+          sendRtcp: (packet) => this.sendRtcp(packet),
+          frame: (f) => this.events.videoFrame(f),
+          now: Date.now,
+        })
+      : null;
+    if (this.videoTimer) clearInterval(this.videoTimer);
+    this.videoTimer = on ? setInterval(() => this.receiver && this.receiver.tick(), VIDEO_TICK_MS) : null;
+    this.events.remoteVideo(on);
   }
 
   /** Sends one Opus packet covering `samples48k` of the 48 kHz RTP clock. */
@@ -104,6 +184,7 @@ export class CallConnection {
     if (this.closed) return;
     this.closed = true;
     if (this.dataTimer) clearInterval(this.dataTimer);
+    if (this.videoTimer) clearInterval(this.videoTimer);
     this.ice.close();
     if (this.srtp.free) this.srtp.free();
   }
@@ -127,8 +208,45 @@ export class CallConnection {
     }
   }
 
+  private sendVideoPacket(packet: Uint8Array): { packet: Uint8Array; clear: boolean } | null {
+    try {
+      const out = this.srtp.protectRtp(packet);
+      const clear = this.ice.send(out);
+      this.stats.sent++;
+      return { packet: out, clear };
+    } catch {
+      return null;
+    }
+  }
+
+  private sendRtcp(packet: Uint8Array): void {
+    if (this.closed || !this.ice.connected) return;
+    try {
+      this.ice.send(this.srtp.protectRtcp(packet));
+    } catch {
+      // Feedback repeats, so a lost one doesn't matter.
+    }
+  }
+
+  private onRtcp(pkt: Uint8Array): void {
+    // Until video is sent, nothing in the peer's RTCP needs an answer.
+    if (!this.sender || !this.sendingVideo) return;
+    let plain: Uint8Array;
+    try {
+      plain = this.srtp.unprotectRtcp(pkt);
+    } catch {
+      this.stats.decryptFailures++;
+      return;
+    }
+    this.sender.onRtcp(parseRtcp(plain));
+  }
+
   private onPacket(pkt: Uint8Array): void {
-    if (this.closed || isRtcp(pkt)) return;
+    if (this.closed) return;
+    if (isRtcp(pkt)) {
+      this.onRtcp(pkt);
+      return;
+    }
     let plain: Uint8Array;
     try {
       plain = this.srtp.unprotectRtp(pkt);
@@ -141,6 +259,10 @@ export class CallConnection {
     this.stats.received++;
     if (rtp.payloadType === OPUS_PT) {
       this.events.audio(rtp.seq, rtp.timestamp, rtp.payload);
+      return;
+    }
+    if (rtp.ssrc === videoSsrc(!this.weAreCaller) || rtp.ssrc === videoRtxSsrc(!this.weAreCaller)) {
+      if (this.receiver) this.receiver.onRtp(rtp, plain);
       return;
     }
     if (rtp.payloadType !== RTP_DATA_PT || rtp.ssrc !== RTP_DATA_SSRC || rtp.payload.length > MAX_RTP_DATA_BYTES) return;
@@ -156,6 +278,8 @@ export class CallConnection {
     if (msg.accepted && msg.accepted.id === this.callId && this.weAreCaller) this.events.accepted(this.callId);
     if (msg.hangup) this.events.hangup(msg.hangup.id, msg.hangup.type, msg.hangup.deviceId);
     if (msg.senderStatus && isFieldSet(msg.senderStatus, SenderStatusSchema.field.audioEnabled)) this.events.remoteAudio(msg.senderStatus.audioEnabled);
+    if (msg.senderStatus && isFieldSet(msg.senderStatus, SenderStatusSchema.field.videoEnabled)) this.setReceivingVideo(msg.senderStatus.videoEnabled);
+    if (msg.receiverStatus && msg.receiverStatus.id === this.callId) this.setRemoteMaxBitrate(Number(msg.receiverStatus.maxBitrateBps));
   }
 }
 

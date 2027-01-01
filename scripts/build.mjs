@@ -1,4 +1,4 @@
-// Bundle the app (src/ui/main.tsx) into src/app/build/app.js and app.css for KaiOS 3.0+ (Gecko 84), the call audio worklet into src/app/build/call-worklet.js, and the archive decoder into src/app/build/backup.js. Each bundle starts with scripts/gecko84-polyfill.js.
+// Bundle the app (src/ui/main.tsx) into src/app/build/app.js and app.css for KaiOS 3.0+ (Gecko 84), the call audio worklet and video worker into src/app/build/call-worklet.js and call-video-worker.js, and the archive decoder into src/app/build/backup.js. Each bundle starts with scripts/gecko84-polyfill.js.
 // `node scripts/build.mjs --analyze` also writes dist/meta.json and prints the largest inputs.
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import * as esbuild from 'esbuild';
@@ -51,6 +51,9 @@ const result = await esbuild.build({
 
 // The call audio worklet, which loads by URL into the audio thread.
 await esbuild.build({ ...common, entryPoints: ['src/ui/data/call-worklet.ts'], outfile: 'src/app/build/call-worklet.js', metafile: false });
+
+// The video call worker, which takes encoded frames out of WebRTC and puts them in.
+await esbuild.build({ ...common, entryPoints: ['src/ui/data/call-video-worker.ts'], outfile: 'src/app/build/call-video-worker.js', metafile: false });
 
 // The link-and-sync archive decoder (Backups codecs), loaded only while message history is imported.
 await esbuild.build({ ...common, entryPoints: ['src/engine/services/history/bundle.ts'], outfile: 'src/app/build/backup.js', metafile: false });

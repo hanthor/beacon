@@ -577,7 +577,7 @@ function callHarness(opts: { identity?: boolean; rings?: (peer: string) => boole
       if (opts.relays) opts.relays.push(relay);
       return relay as never;
     },
-    newKeys: () => ({ publicKey: () => new Uint8Array(32).fill(3), srtp: () => ({ protectRtp: (p: Uint8Array) => p, unprotectRtp: (p: Uint8Array) => p }) }),
+    newKeys: () => ({ publicKey: () => new Uint8Array(32).fill(3), srtp: () => ({ protectRtp: (p: Uint8Array) => p, unprotectRtp: (p: Uint8Array) => p, protectRtcp: (p: Uint8Array) => p, unprotectRtcp: (p: Uint8Array) => p }) }),
     newAudio: () => new CallAudio({ encode: () => new Uint8Array(40) }, new MarkDecoder()),
     record: (r) => records.push(r),
     syncEvent: (r, e) => synced.push(`${r.direction} ${e}`),

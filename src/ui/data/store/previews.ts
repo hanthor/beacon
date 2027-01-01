@@ -54,11 +54,11 @@ export function noticeText(notice: Notice, author: string): string {
 }
 
 function callText(n: Notice): string {
-  if (n.outcome === 'missed') return S.missedCallLine;
-  if (n.outcome === 'declined') return S.declinedCallLine;
-  if (n.outcome === 'unanswered') return S.unansweredCallLine;
-  if (n.outcome === 'failed') return S.failedCallLine;
-  const line = n.direction === 'outgoing' ? S.outgoingCallLine : S.incomingCallLine;
+  if (n.outcome === 'missed') return n.video ? S.missedVideoLine : S.missedCallLine;
+  if (n.outcome === 'declined') return n.video ? S.declinedVideoLine : S.declinedCallLine;
+  if (n.outcome === 'unanswered') return n.video ? S.unansweredVideoLine : S.unansweredCallLine;
+  if (n.outcome === 'failed') return n.video ? S.failedVideoLine : S.failedCallLine;
+  const line = n.direction === 'outgoing' ? (n.video ? S.outgoingVideoLine : S.outgoingCallLine) : n.video ? S.incomingVideoLine : S.incomingCallLine;
   return n.durationMs && n.durationMs >= 1000 ? line + ' · ' + fmtLength(n.durationMs / 1000) : line;
 }
 

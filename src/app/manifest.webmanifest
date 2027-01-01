@@ -42,7 +42,7 @@
         "description": "Reopen in the background after the phone closes Beacon, so messages and calls keep arriving"
       },
       "video-capture": {
-        "description": "Use the camera to scan QR codes"
+        "description": "Use the camera to scan QR codes and in video calls"
       },
       "audio-capture": {
         "description": "Record voice messages and talk in calls"
