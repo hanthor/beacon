@@ -7,6 +7,7 @@ Each `## v<version>` section becomes the notes of that GitHub Release; the relea
 ### Added
 
 - **Video calls** on KaiOS 4.0. Call someone from **Options → Video call** in your one-to-one chat with them. Your camera stays off until you press 5 or, on a flip phone, close the phone so its outside camera faces you. The call carries on over the speaker while the phone is closed.
+- **New permission:** `flip`, which tells Beacon when the phone is closed or opened. KaiOS gives it to Beacon without asking.
 
 ## v3.0.0
 

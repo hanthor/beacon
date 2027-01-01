@@ -9,6 +9,9 @@ const CAMERA = { facingMode: 'environment', width: { ideal: 320 }, height: { ide
 /** The local connection must never be what limits the peer's picture. */
 const DECODE_BPS = 2_000_000;
 const GATHER_MS = 5000;
+/** Opening takes well under a second when it works. */
+const OPEN_MS = 6000;
+const MAX_TRIES = 3;
 /** Frames kept while the decoder starts. */
 const MAX_EARLY = 60;
 /** The stand-in picture's size; only its timing matters. */
@@ -26,10 +29,19 @@ class Loop {
   private worker = new Worker(VIDEO_WORKER_URL);
   private sender: RTCRtpSender | null = null;
   private closed = false;
+  private step = 'worker';
 
   constructor(private readonly onReply: (msg: VideoWorkerReply) => void) {}
 
-  async open(track: MediaStreamTrack, role: 'encode' | 'decode', bps: number): Promise<MediaStream> {
+  /** Rejects, rather than leaving the call without a picture, if any step never finishes. */
+  open(track: MediaStreamTrack, role: 'encode' | 'decode', bps: number): Promise<MediaStream> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`video ${role} stuck at ${this.step}`)), OPEN_MS);
+      this.connect(track, role, bps).then(resolve, reject).finally(() => clearTimeout(timer));
+    });
+  }
+
+  private async connect(track: MediaStreamTrack, role: 'encode' | 'decode', bps: number): Promise<MediaStream> {
     await new Promise<void>((resolve, reject) => {
       this.worker.onmessage = () => resolve();
       this.worker.onerror = () => reject(new Error('video worker failed to load'));
@@ -41,13 +53,17 @@ class Loop {
     const stream = new Promise<MediaStream>((resolve) => {
       this.b.ontrack = (e) => resolve(e.streams[0]);
     });
+    this.step = 'offer';
     await this.a.setLocalDescription(await this.a.createOffer());
     await gathered(this.a);
+    this.step = 'answer';
     await this.b.setRemoteDescription(this.a.localDescription!);
     await this.b.setLocalDescription(await this.b.createAnswer());
     await gathered(this.b);
     await this.a.setRemoteDescription(this.b.localDescription!);
+    this.step = 'bitrate';
     await this.setBitrate(bps);
+    this.step = 'track';
     return stream;
   }
 
@@ -171,6 +187,10 @@ export class CallVideo {
       this.changed();
       return;
     }
+    this.startDecoder(1);
+  }
+
+  private startDecoder(tries: number): void {
     const d = new Decoder(this.engine);
     this.decoder = d;
     d.start().then(
@@ -182,6 +202,9 @@ export class CallVideo {
       (e) => {
         dbg('call: video decoder failed ' + (e && e.message));
         d.close();
+        if (this.decoder !== d || tries >= MAX_TRIES) return;
+        this.startDecoder(tries + 1);
+        this.engine.callRestartVideo();
       }
     );
   }
@@ -199,18 +222,24 @@ export class CallVideo {
     }
     this.local = stream;
     this.changed();
-    const loop = new Loop((msg) => {
-      if ('frame' in msg) this.engine.callSendVideo(new Uint8Array(msg.frame), msg.ms);
-    });
-    this.encoder = loop;
-    try {
-      await loop.open(stream.getVideoTracks()[0], 'encode', this.bps);
-      await loop.setBitrate(this.bps);
-    } catch (e) {
-      if (stale()) return;
-      this.closeCamera();
-      this.changed();
-      throw e;
+    for (let tries = 1; ; tries++) {
+      const loop = new Loop((msg) => {
+        if ('frame' in msg) this.engine.callSendVideo(new Uint8Array(msg.frame), msg.ms);
+      });
+      this.encoder = loop;
+      try {
+        await loop.open(stream.getVideoTracks()[0], 'encode', this.bps);
+        await loop.setBitrate(this.bps);
+        return;
+      } catch (e) {
+        if (stale()) return;
+        dbg('call: video encoder failed ' + (e instanceof Error && e.message));
+        loop.close();
+        if (tries < MAX_TRIES) continue;
+        this.closeCamera();
+        this.changed();
+        throw e;
+      }
     }
   }
 

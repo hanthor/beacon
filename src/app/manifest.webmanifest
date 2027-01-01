@@ -44,6 +44,9 @@
       "video-capture": {
         "description": "Use the camera to scan QR codes and in video calls"
       },
+      "flip": {
+        "description": "Turn the camera on when you close the phone in a video call"
+      },
       "audio-capture": {
         "description": "Record voice messages and talk in calls"
       },

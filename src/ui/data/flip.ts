@@ -1,4 +1,4 @@
-/* Whether a flip phone is open or closed, from KaiOS's `b2g.getFlipManager()` (gecko-b2g `FlipManager.webidl`). On other phones it's always open. */
+/* Whether a flip phone is open or closed, from KaiOS's `b2g.getFlipManager()` (gecko-b2g `FlipManager.webidl`), which needs the core-only `flip` permission. On other phones it's always open. */
 
 import { dbg } from './log';
 

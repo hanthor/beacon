@@ -59,6 +59,7 @@ export class CallConnection {
   private receiver: VideoReceiver | null = null;
   private remoteMaxBps = Infinity;
   private sendingVideo = false;
+  private videoTickedAt = 0;
   private videoTimer: ReturnType<typeof setInterval> | null = null;
   stats = { sent: 0, received: 0, decryptFailures: 0 };
 
@@ -159,8 +160,13 @@ export class CallConnection {
         })
       : null;
     if (this.videoTimer) clearInterval(this.videoTimer);
-    this.videoTimer = on ? setInterval(() => this.receiver && this.receiver.tick(), VIDEO_TICK_MS) : null;
+    this.videoTimer = on ? setInterval(() => this.tickVideo(), VIDEO_TICK_MS) : null;
     this.events.remoteVideo(on);
+  }
+
+  private tickVideo(): void {
+    this.videoTickedAt = Date.now();
+    if (this.receiver) this.receiver.tick();
   }
 
   /** Sends one Opus packet covering `samples48k` of the 48 kHz RTP clock. */
@@ -262,7 +268,11 @@ export class CallConnection {
       return;
     }
     if (rtp.ssrc === videoSsrc(!this.weAreCaller) || rtp.ssrc === videoRtxSsrc(!this.weAreCaller)) {
-      if (this.receiver) this.receiver.onRtp(rtp, plain);
+      if (this.receiver) {
+        this.receiver.onRtp(rtp, plain);
+        // With a flip phone closed the app is hidden and its timers run about once a second, too late for repairs.
+        if (Date.now() - this.videoTickedAt >= VIDEO_TICK_MS) this.tickVideo();
+      }
       return;
     }
     if (rtp.payloadType !== RTP_DATA_PT || rtp.ssrc !== RTP_DATA_SSRC || rtp.payload.length > MAX_RTP_DATA_BYTES) return;
