@@ -26,7 +26,7 @@
 </div>
 
 > [!NOTE]
-> Beacon is a work in progress. Everyday messaging, groups, sync, and one-to-one voice calls work, but some Signal features don't; [Known limitations](docs/user-guide.md#known-limitations) lists them. Video calls, group calls, stories, and payments won't be added.
+> Beacon is a work in progress. Everyday messaging, groups, sync, and one-to-one voice and video calls work, but some Signal features don't; [Known limitations](docs/user-guide.md#known-limitations) lists them. Group calls, stories, and payments won't be added.
 
 ## Why Beacon
 
@@ -54,6 +54,7 @@ The [setup guide](docs/setup.md) covers every install route and what to do if so
 | **Disappearing messages** | Per-chat timer, a timer icon on each message with a live countdown in its details, and automatic deletion |
 | **Media** | Encrypted photos, video, voice notes, and files via Signal's CDNs; record voice messages with waveforms, blurred previews, and your own profile photo |
 | **Voice calls** | One-to-one Signal voice calls on the earpiece or loudspeaker, with mute, always relayed through Signal's servers, and call history shared with your other devices |
+| **Video calls** | On KaiOS 4.0: see and be seen in one-to-one calls. Close a flip phone to point its camera at you |
 | **Sync** | Contacts, groups, blocked list, and profiles from Signal's Storage Service and your primary device; number changes are followed; nicknames, blocking, archive, mute, mentions in muted groups, pinned chats, your profile photo, and your username sync back |
 | **Groups** | Rename, description, timer, members, admins, invites, permissions, group links, joining by link, leave, and block, as real Groups V2 changes |
 | **Organization** | Multiple accounts, archived, muted, and pinned chats, pinned messages, a Signal username with its QR code, and local search |

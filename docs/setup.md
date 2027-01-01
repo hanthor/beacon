@@ -9,7 +9,7 @@ Install Beacon on a KaiOS 3.0, 3.1, or 4.0 phone and link it to your Signal acco
 - [Troubleshooting](#troubleshooting)
 
 > [!NOTE]
-> Some Signal features aren't supported: video calls, group calls, stories, and payments won't be added. See [Known limitations](user-guide.md#known-limitations) before you rely on the app.
+> Some Signal features aren't supported: group calls, stories, and payments won't be added. See [Known limitations](user-guide.md#known-limitations) before you rely on the app.
 
 ## Requirements
 

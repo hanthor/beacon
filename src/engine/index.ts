@@ -14,7 +14,8 @@ import { net } from './net/transport';
 import { loadLibsignal } from './protocol/libsignal';
 import { callMethods } from './bridge/calls';
 
-export type { CallState, CallPhase, CallEndReason } from './calling/manager';
+export type { CallState, CallPhase, CallEndReason, VideoSink } from './calling/manager';
+export type { VideoFrame } from './calling/video';
 export type { ChatFolderEdit } from './bridge/chat-folders';
 export type { MessageRef } from './bridge/delivery';
 export type { GroupLinkPreview } from './bridge/groups';

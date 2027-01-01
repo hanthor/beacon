@@ -1,4 +1,4 @@
-/* 1:1 voice calls, following RingRTC's call manager and call state machine (call_manager.rs, call_fsm.rs) for how offers, answers, ICE, hangups, busy, glare, and timeouts are handled, so Beacon behaves like any other Signal device in the call. */
+/* 1:1 voice and video calls, following RingRTC's call manager and call state machine (call_manager.rs, call_fsm.rs) for how offers, answers, ICE, hangups, busy, glare, and timeouts are handled, so Beacon behaves like any other Signal device in the call. */
 
 import { create, fromBinary, toBinary } from '../net/proto';
 import {
@@ -28,6 +28,7 @@ import { IceAgent, iceString, parseCandidate, relayCandidateSdp, RelayMux } from
 import { CallAudio } from './media';
 import { parseIp } from './stun';
 import type { TurnClient } from './turn';
+import { MAX_RECEIVE_BPS, type VideoFrame } from './video';
 
 /** RingRTC drops offers older than this (`MAX_MESSAGE_AGE`) and the app shows them as missed. */
 export const MAX_OFFER_AGE_MS = 60_000;
@@ -61,9 +62,22 @@ export interface CallState {
   phase: CallPhase;
   muted: boolean;
   remoteMuted: boolean;
+  /** Started as a video call. Either side can turn its camera on in any call, so this is only what it's called. */
+  video: boolean;
+  /** Our camera is on, or will be once the call connects. */
+  localVideo: boolean;
+  remoteVideo: boolean;
   startedAt: number;
   connectedAt: number | null;
   endReason: CallEndReason | null;
+}
+
+/** Where the app decodes the peer's video and encodes ours. */
+export interface VideoSink {
+  frame(f: VideoFrame): void;
+  /** Encode a key frame next. */
+  wantKey(): void;
+  bitrate(bps: number): void;
 }
 
 /** One finished call, for the chat's call line and the call log sync. */
@@ -74,6 +88,7 @@ export interface CallRecord {
   outcome: 'accepted' | 'declined' | 'missed' | 'unanswered' | 'failed';
   timestamp: number;
   durationMs: number;
+  video: boolean;
 }
 
 export interface CallKeys {
@@ -97,6 +112,8 @@ export interface CallDeps {
   now?(): number;
   /** Whether a call from `peer` rings here; one that doesn't (a message request) is a missed call, with no relay opened and no Answer sent, as in Signal-Desktop. */
   rings?(peer: string): boolean;
+  /** Whether this phone can show and send video; when it can't, video calls are left for the account's other devices. */
+  video?(): boolean;
 }
 
 export interface CallEnvelope {
@@ -113,6 +130,7 @@ interface Leg {
   ice: IceAgent | null;
   pendingIce: Uint8Array[];
   failed: boolean;
+  remoteVideo?: boolean;
 }
 
 interface Call {
@@ -127,6 +145,9 @@ interface Call {
   offerSent: boolean;
   muted: boolean;
   remoteMuted: boolean;
+  video: boolean;
+  localVideo: boolean;
+  remoteVideo: boolean;
   startedAt: number;
   connectedAt: number | null;
   endReason: CallEndReason | null;
@@ -148,6 +169,7 @@ export class CallManager {
   private call: Call | null = null;
   private listeners = new Set<Listener>();
   private ourDevice = -1;
+  private sink: VideoSink | null = null;
   private readonly now: () => number;
 
   constructor(private readonly deps: CallDeps) {
@@ -175,14 +197,15 @@ export class CallManager {
     return c && c.audio && c.phase === 'connected' ? c.audio.pull() : null;
   }
 
-  /** Handles a `CallMessage` from a decrypted envelope. Returns true when it was a voice call message this manager took; video offers are left to the caller to show. */
+  /** Handles a `CallMessage` from a decrypted envelope. Returns true when this manager took it; without `deps.video`, video offers are left to the caller to show. */
   async handle(env: CallEnvelope, msg: CallMessage): Promise<boolean> {
     const me = await this.deps.self();
     if (msg.destinationDeviceId && msg.destinationDeviceId !== me.deviceId) return true;
     this.ourDevice = me.deviceId;
     if (msg.offer) {
-      if (msg.offer.type === CallMessage_Offer_Type.OFFER_VIDEO_CALL) return false;
-      this.onOffer(env, msg.offer.id, msg.offer.opaque);
+      const video = msg.offer.type === CallMessage_Offer_Type.OFFER_VIDEO_CALL;
+      if (video && !this.canVideo()) return false;
+      this.onOffer(env, msg.offer.id, msg.offer.opaque, video);
       return true;
     }
     if (msg.answer) this.onAnswer(env, msg.answer.id, msg.answer.opaque);
@@ -192,10 +215,10 @@ export class CallManager {
     return true;
   }
 
-  async startCall(peer: string): Promise<void> {
+  async startCall(peer: string, video = false): Promise<void> {
     if (this.call) throw new Error('already in a call');
     const id = newCallId();
-    const c = this.newCall(id, peer, 'outgoing', null);
+    const c = this.newCall(id, peer, 'outgoing', null, video && this.canVideo());
     this.call = c;
     this.emit();
     try {
@@ -204,7 +227,7 @@ export class CallManager {
       await this.openMedia(c);
       if (this.call !== c) return;
       const offer = create(OfferSchema, { v4: this.localParams(c) });
-      await this.deps.send(peer, create(CallMessageSchema, { offer: create(CallMessage_OfferSchema, { id, type: CallMessage_Offer_Type.OFFER_AUDIO_CALL, opaque: toBinary(OfferSchema, offer) }) }), true);
+      await this.deps.send(peer, create(CallMessageSchema, { offer: create(CallMessage_OfferSchema, { id, type: c.video ? CallMessage_Offer_Type.OFFER_VIDEO_CALL : CallMessage_Offer_Type.OFFER_AUDIO_CALL, opaque: toBinary(OfferSchema, offer) }) }), true);
       if (this.call !== c) return;
       c.offerSent = true;
       this.sendIce(c, 0);
@@ -226,6 +249,7 @@ export class CallManager {
     if (leg && leg.conn) {
       leg.conn.sendAccepted();
       leg.conn.setSendingAudio(true);
+      this.startVideo(c, leg.conn);
     }
     c.phase = leg && leg.ice && leg.ice.connected ? 'connected' : 'connecting';
     if (c.phase === 'connected') c.connectedAt = this.now();
@@ -276,6 +300,42 @@ export class CallManager {
     this.emit();
   }
 
+  /** Turns our camera's video on or off. */
+  setVideo(on: boolean): void {
+    const c = this.call;
+    if (!c || c.phase === 'ended' || c.localVideo === on || (on && !this.canVideo())) return;
+    c.localVideo = on;
+    const leg = this.activeLeg(c);
+    if (leg && leg.conn && c.accepted) leg.conn.setSendingVideo(on);
+    this.emit();
+  }
+
+  /** One frame from our encoder, captured at `ms`. */
+  sendVideo(data: Uint8Array, ms: number): void {
+    const c = this.call;
+    const leg = c && c.localVideo && c.phase === 'connected' ? this.activeLeg(c) : null;
+    if (leg && leg.conn) leg.conn.sendVideo(data, ms);
+  }
+
+  setVideoSink(sink: VideoSink | null): void {
+    this.sink = sink;
+  }
+
+  /** The app's decoder needs a key frame from the peer. */
+  restartVideo(): void {
+    const leg = this.call && this.activeLeg(this.call);
+    if (leg && leg.conn) leg.conn.restartVideo();
+  }
+
+  private canVideo(): boolean {
+    return !!this.deps.video && this.deps.video();
+  }
+
+  /** At the start of a video call, says whether our camera is on, so the peer shows a picture or our avatar. */
+  private startVideo(c: Call, conn: CallConnection): void {
+    if (c.video || c.localVideo) conn.setSendingVideo(c.localVideo);
+  }
+
   /** Clears an ended call from view. */
   dismiss(): void {
     if (this.call && this.call.phase === 'ended') {
@@ -284,7 +344,7 @@ export class CallManager {
     }
   }
 
-  private newCall(id: bigint, peer: string, direction: CallDirection, activeDevice: number | null): Call {
+  private newCall(id: bigint, peer: string, direction: CallDirection, activeDevice: number | null, video: boolean): Call {
     return {
       id,
       peer,
@@ -296,6 +356,9 @@ export class CallManager {
       offerSent: false,
       muted: false,
       remoteMuted: false,
+      video,
+      localVideo: false,
+      remoteVideo: false,
       startedAt: this.now(),
       connectedAt: null,
       endReason: null,
@@ -312,9 +375,9 @@ export class CallManager {
     };
   }
 
-  private onOffer(env: CallEnvelope, id: bigint, opaque: Uint8Array): void {
+  private onOffer(env: CallEnvelope, id: bigint, opaque: Uint8Array, video: boolean): void {
     const age = Math.max(0, (env.deliveredAt || this.now()) - env.serverTimestamp);
-    const missed = () => this.deps.record({ callId: id.toString(), peer: env.source, direction: 'incoming', outcome: 'missed', timestamp: env.serverTimestamp || this.now(), durationMs: 0 });
+    const missed = () => this.deps.record({ callId: id.toString(), peer: env.source, direction: 'incoming', outcome: 'missed', timestamp: env.serverTimestamp || this.now(), durationMs: 0, video });
     if (age > MAX_OFFER_AGE_MS) {
       missed();
       return;
@@ -329,7 +392,7 @@ export class CallManager {
       const collision = this.collision(active, env, id);
       if (collision === 'busy' || collision === 'doubleLoser') {
         this.sendTo(env.source, env.sourceDevice, { busy: create(CallMessage_BusySchema, { id }) });
-        this.deps.record({ callId: id.toString(), peer: env.source, direction: 'incoming', outcome: 'missed', timestamp: this.now(), durationMs: 0 });
+        this.deps.record({ callId: id.toString(), peer: env.source, direction: 'incoming', outcome: 'missed', timestamp: this.now(), durationMs: 0, video });
       }
       if (collision === 'loser' || collision === 'doubleLoser') {
         this.hangupAll(active, CallMessage_Hangup_Type.HANGUP_NORMAL, 0);
@@ -343,7 +406,7 @@ export class CallManager {
       missed();
       return;
     }
-    const c = this.newCall(id, env.source, 'incoming', env.sourceDevice);
+    const c = this.newCall(id, env.source, 'incoming', env.sourceDevice, video);
     c.remote = remote;
     c.legs.set(env.sourceDevice, { deviceId: env.sourceDevice, conn: null, ice: null, pendingIce: [], failed: false });
     this.call = c;
@@ -517,12 +580,31 @@ export class CallManager {
       audio: (seq, ts, payload) => {
         if (c.audio && this.activeLeg(c) === leg) c.audio.receive(seq, ts, payload);
       },
+      remoteVideo: (enabled) => {
+        // An outgoing call's legs say so before one of them is the active one; `onRemoteAccepted` picks it up.
+        leg.remoteVideo = enabled;
+        if (this.activeLeg(c) === leg && this.canVideo() && c.remoteVideo !== enabled) {
+          c.remoteVideo = enabled;
+          this.emit();
+        }
+      },
+      videoFrame: (f) => {
+        if (this.sink && this.activeLeg(c) === leg && c.phase === 'connected') this.sink.frame(f);
+      },
+      wantVideoKey: () => {
+        if (this.sink && this.activeLeg(c) === leg) this.sink.wantKey();
+      },
+      videoBitrate: (bps) => {
+        if (this.sink && this.activeLeg(c) === leg) this.sink.bitrate(bps);
+      },
     });
+    conn.setRemoteMaxBitrate(Number(remote.maxBitrateBps));
     leg.ice = ice;
     leg.conn = conn;
     if (c.accepted && c.direction === 'incoming') {
       conn.sendAccepted();
       conn.setSendingAudio(true);
+      this.startVideo(c, conn);
     }
     ice.start();
     for (const opaque of leg.pendingIce) this.applyIce(c, ice, opaque);
@@ -584,6 +666,8 @@ export class CallManager {
     c.timer = null;
     leg.conn.setSendingAudio(true);
     if (c.muted) leg.conn.sendAudioEnabled(false);
+    this.startVideo(c, leg.conn);
+    c.remoteVideo = !!leg.remoteVideo && this.canVideo();
     for (const other of c.legs.values()) {
       if (other === leg) continue;
       if (other.conn) other.conn.sendHangup(RtpHangupType.HANGUP_ACCEPTED, leg.deviceId);
@@ -639,7 +723,8 @@ export class CallManager {
       publicKey: c.keys!.publicKey(),
       iceUfrag: c.ufrag,
       icePwd: c.pwd,
-      maxBitrateBps: MAX_BITRATE_BPS,
+      // The peer's video comes through a TCP relay to a small screen, so it's asked for less from the start.
+      maxBitrateBps: this.canVideo() ? BigInt(MAX_RECEIVE_BPS) : MAX_BITRATE_BPS,
       encodeOnlyVideoCodecs: vp8(),
       decodeOnlyVideoCodecs: vp8(),
     });
@@ -691,6 +776,7 @@ export class CallManager {
       outcome,
       timestamp: c.startedAt,
       durationMs: c.connectedAt ? this.now() - c.connectedAt : 0,
+      video: c.video,
     };
   }
 
@@ -700,7 +786,7 @@ export class CallManager {
     if (!c) return 'no call';
     const legs = [...c.legs.values()].map((l) => {
       const s = l.conn ? l.conn.stats : null;
-      return `device ${l.deviceId}${l.failed ? ' failed' : ''}: ${l.ice ? l.ice.summary() : 'no ICE'}${s ? `, sent ${s.sent} received ${s.received} undecryptable ${s.decryptFailures}` : ''}${l.pendingIce.length ? `, ${l.pendingIce.length} ICE updates waiting` : ''}`;
+      return `device ${l.deviceId}${l.failed ? ' failed' : ''}: ${l.ice ? l.ice.summary() : 'no ICE'}${s ? `, sent ${s.sent} received ${s.received} undecryptable ${s.decryptFailures} ${l.conn!.videoStats()}` : ''}${l.pendingIce.length ? `, ${l.pendingIce.length} ICE updates waiting` : ''}`;
     });
     return `${c.direction} ${c.phase}${c.accepted ? ' accepted' : ''}, active device ${c.activeDevice === null ? 'none' : c.activeDevice}, relay ${c.turn ? 'open' : 'none'}, opus complexity ${c.audio ? c.audio.complexity : '-'}; ${legs.join('; ') || 'no legs'}`;
   }
@@ -713,6 +799,9 @@ export class CallManager {
       phase: c.phase,
       muted: c.muted,
       remoteMuted: c.remoteMuted,
+      video: c.video,
+      localVideo: c.localVideo,
+      remoteVideo: c.remoteVideo,
       startedAt: c.startedAt,
       connectedAt: c.connectedAt,
       endReason: c.endReason,

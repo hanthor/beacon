@@ -41,6 +41,7 @@ export function applyCall(ev: CallEvent, silent: boolean): void {
     });
     rec.id = id;
     rec.incoming = incoming;
+    if (ev.video || (was && was.video)) rec.notice!.video = true;
     if (was && was.read) rec.notice!.read = true;
     await db.putMessage(rec);
     const alerts = !prev && noticeAlerts(rec.notice!) && !alreadyRead(conv.id, rec.author, rec.timestamp);

@@ -9,6 +9,7 @@ import { signal } from '../src/ui/data/api';
 import { _ringingForTest, _setCallStateForTest, answerCall, callView, silenceRinging } from '../src/ui/data/calls';
 import { config } from '../src/ui/data/config';
 import { db } from '../src/ui/data/db';
+import { _setFlipForTest } from '../src/ui/data/flip';
 import { parseFrame } from '../src/ui/data/normalize';
 import * as screenLock from '../src/ui/data/screen-lock';
 import * as store from '../src/ui/data/store';
@@ -32,7 +33,7 @@ const line = (callId: string) => db.getMessage(ALICE + '|call|' + callId);
 const text = () => renderToString(<RouterView />).replace(/<[^>]+>/g, ' ').replace(/&rsquo;|&#39;/g, '’');
 
 function state(over: Partial<CallState>): CallState {
-  return { callId: '1', peer: ALICE_ACI, direction: 'incoming', phase: 'incoming', muted: false, remoteMuted: false, startedAt: Date.now(), connectedAt: null, endReason: null, ...over };
+  return { callId: '1', peer: ALICE_ACI, direction: 'incoming', phase: 'incoming', muted: false, remoteMuted: false, video: false, localVideo: false, remoteVideo: false, startedAt: Date.now(), connectedAt: null, endReason: null, ...over };
 }
 
 describe('call lines', () => {
@@ -205,6 +206,39 @@ describe('call screen', () => {
       Object.defineProperty(nav, 'mediaDevices', { configurable: true, value: realMedia });
       sig.acceptCall = real.accept;
       sig.declineCall = real.decline;
+      _setCallStateForTest(null);
+    }
+  });
+
+  it('closing the phone in a video call turns the camera on, and opening it turns it off again; a voice call is left alone', () => {
+    const g = globalThis as any;
+    const sig = signal as any;
+    const real = sig.setCallVideo;
+    const asked: boolean[] = [];
+    g.RTCRtpScriptTransform = g.RTCPeerConnection = class {};
+    sig.setCallVideo = (on: boolean) => {
+      asked.push(on);
+      _setCallStateForTest({ ...callView()!.call, localVideo: on });
+    };
+    try {
+      _setCallStateForTest(state({ callId: '210', video: true }));
+      assert.match(text(), /Incoming video call/);
+      _setFlipForTest(true);
+      _setFlipForTest(false);
+      assert.deepEqual(asked, [], 'not while it rings');
+      _setCallStateForTest(state({ callId: '210', video: true, phase: 'connecting' }));
+      assert.equal(callView()!.speaker, true);
+      _setFlipForTest(true);
+      _setFlipForTest(false);
+      assert.deepEqual(asked, [true, false]);
+      _setCallStateForTest(state({ callId: '211', phase: 'connecting' }));
+      _setFlipForTest(true);
+      _setFlipForTest(false);
+      assert.deepEqual(asked, [true, false]);
+    } finally {
+      sig.setCallVideo = real;
+      delete g.RTCRtpScriptTransform;
+      delete g.RTCPeerConnection;
       _setCallStateForTest(null);
     }
   });

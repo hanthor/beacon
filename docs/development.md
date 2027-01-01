@@ -40,7 +40,7 @@ npm run package      # bundle + checks -> dist/signal4kaios.zip and dist/signal4
 | Script | Does |
 | --- | --- |
 | `build:wasm` | BoringSSL and the patched `libc` ([below](#contact-discovery-build)) → `cargo build` → `wasm-bindgen --target web` → optional `wasm-opt` → copy to `src/app/vendor/` |
-| `build` | [`scripts/build.mjs`](../scripts/build.mjs): esbuild bundles [`src/ui/main.tsx`](../src/ui/main.tsx) with the engine, the wasm-bindgen glue, and the CSS into `src/app/build/app.js` and `app.css` (IIFE, `firefox84`). It keeps only the emoji KaiOS 3.x can draw. A second entry bundles the Backups codec and the history frame mapper into `backup.js`, which the app loads only while it imports message history after linking, and a third builds the call audio worklet into `call-worklet.js`. Each bundle starts with [`scripts/gecko84-polyfill.js`](../scripts/gecko84-polyfill.js), which adds built-ins Gecko 84 lacks (`Object.hasOwn`) before any dependency loads, and `package` fails if a bundle uses other built-ins newer than Firefox 84. `--analyze` prints what makes up `app.js` |
+| `build` | [`scripts/build.mjs`](../scripts/build.mjs): esbuild bundles [`src/ui/main.tsx`](../src/ui/main.tsx) with the engine, the wasm-bindgen glue, and the CSS into `src/app/build/app.js` and `app.css` (IIFE, `firefox84`). It keeps only the emoji KaiOS 3.x can draw. A second entry bundles the Backups codec and the history frame mapper into `backup.js`, which the app loads only while it imports message history after linking, a third builds the call audio worklet into `call-worklet.js`, and a fourth the video call worker into `call-video-worker.js`. Each bundle starts with [`scripts/gecko84-polyfill.js`](../scripts/gecko84-polyfill.js), which adds built-ins Gecko 84 lacks (`Object.hasOwn`) before any dependency loads, and `package` fails if a bundle uses other built-ins newer than Firefox 84. `--analyze` prints what makes up `app.js` |
 | `icons` | [`scripts/icons.mjs`](../scripts/icons.mjs): renders [`beacon.svg`](../src/app/assets/icons/beacon.svg) to the 56 and 112 px launcher PNGs. Run it after editing the SVG and commit the PNGs |
 | `typecheck` | `tsc --noEmit` over `src/engine/`, `src/ui/`, and `test/` |
 | `test` | Bundles `test/*.test.ts` and `test/*.test.tsx` and runs them with `node --test`. The UI tests render screens with `preact-render-to-string` over `fake-indexeddb`, and check that everyday wording stays free of technical terms |
@@ -64,6 +64,8 @@ Test KaiOS 4.0 with `api-daemon`'s stock policy, with no `'wasm-unsafe-eval'` ad
 ## Calls
 
 How calls work is in [Architecture](architecture.md#calls). [`test/engine-calling.test.ts`](../test/engine-calling.test.ts) covers the network and media side without a phone: STUN against the RFC 5769 test vector, TURN against a fake relay, two ICE agents connecting to each other, the jitter buffer, encoder pacing, and the call manager's states, with Node's mock timers standing in for the ring and offer timeouts. [`test/ui-calls.test.tsx`](../test/ui-calls.test.tsx) covers call log lines and the call screen. Both run in `npm test`.
+
+[`test/engine-video.test.ts`](../test/engine-video.test.ts) covers video: SRTCP against Node's AES-GCM, VP8 packets, loss, retransmission, and packet numbers across camera restarts. Video calls have been run between two copies in desktop Firefox 123 through a TURN relay, not yet against Signal's own apps or on a phone.
 
 The audio settings come from measurements on a TCL T440W running KaiOS 4.0:
 

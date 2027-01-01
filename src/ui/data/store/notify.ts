@@ -128,8 +128,8 @@ export function notify(conv: Conversation, rec: Message, mentioned?: string[]): 
 }
 
 /** A call ringing while Beacon is in the background. */
-export function notifyIncomingCall(conv: Conversation): void {
-  if (shouldNotify(conv, { call: true })) show(conv, S.incomingVoiceCall, true);
+export function notifyIncomingCall(conv: Conversation, video = false): void {
+  if (shouldNotify(conv, { call: true })) show(conv, video ? S.incomingVideoCall : S.incomingVoiceCall, true);
 }
 
 /** Someone else reacted to one of our messages; muted chats stay quiet, as in Signal. */

@@ -1,22 +1,28 @@
-/* The app's side of a voice call: it rings (bringing Beacon forward from the background), keeps the phone awake, runs the microphone and speaker while the call is live, and tells the call screen what to show. The engine keeps the call itself. */
+/* The app's side of a call: it rings (bringing Beacon forward from the background), keeps the phone awake, runs the microphone and speaker while the call is live, and tells the call screen what to show. The engine keeps the call itself. */
 
 import type { CallState } from '../../engine';
 import { isUuid } from '../../engine/validate';
 import { signal } from './api';
 import { CallAudioIO } from './call-audio';
 import { CallTone } from './call-tones';
+import { CallVideo } from './call-video';
+import { installFlip, onFlip } from './flip';
 import { dbg } from './log';
 import { chatFor, contactByKey, dismissNotifications, notifyIncomingCall, shouldNotify } from './store';
+import { videoSupported } from './video-support';
 import { bringToFront } from './wake';
 import type { Conversation } from './types';
 
 /** Why the call couldn't go on, beyond the engine's end reasons. */
-export type CallProblem = 'mic' | null;
+export type CallProblem = 'mic' | 'camera' | null;
 
 export interface CallView {
   call: CallState;
   speaker: boolean;
   problem: CallProblem;
+  /** The pictures to show, while either camera is on. */
+  video: CallVideo | null;
+  canVideo: boolean;
 }
 
 type WakeLock = { unlock(): void };
@@ -27,6 +33,9 @@ let state: CallState | null = null;
 let speaker = false;
 let problem: CallProblem = null;
 let audio: CallAudioIO | null = null;
+let video: CallVideo | null = null;
+let cameraOn = false;
+let cameraByFlip = false;
 let ignoredId: string | null = null;
 let silencedId: string | null = null;
 let answeringId: string | null = null;
@@ -37,7 +46,11 @@ let screenLock: WakeLock | null = null;
 
 export function installCalls(): void {
   signal.setCallFilter(ringsHere);
+  signal.setCallVideoSupported(videoSupported());
+  signal.setCallVideoSink({ frame: (f) => video && video.frame(f), wantKey: () => video && video.wantKey(), bitrate: (bps) => video && video.bitrate(bps) });
   signal.onCallState(onState);
+  onFlip(syncFlip);
+  installFlip();
   const s = signal.callState();
   if (s) onState(s);
 }
@@ -45,7 +58,7 @@ export function installCalls(): void {
 /** The call to show, or null when there's none (or it's one Beacon ignored). */
 export function callView(): CallView | null {
   if (!state || state.callId === ignoredId) return null;
-  return { call: state, speaker, problem };
+  return { call: state, speaker, problem, video, canVideo: videoSupported() };
 }
 
 export function onCallView(fn: () => void): () => void {
@@ -70,8 +83,8 @@ export function inCall(): boolean {
   return !!state && state.phase !== 'ended';
 }
 
-export function placeCall(peer: string): Promise<void> {
-  return signal.startCall(peer);
+export function placeCall(peer: string, withVideo = false): Promise<void> {
+  return signal.startCall(peer, withVideo);
 }
 
 /** Opens the microphone, then accepts, so the first words aren't lost while it starts; a call the microphone can't open for is declined. */
@@ -118,6 +131,30 @@ export function toggleMute(): void {
   if (state) signal.setCallMuted(!state.muted);
 }
 
+/** Turns our camera on or off. It starts off in every call. */
+export function toggleCamera(): void {
+  if (!state || !videoSupported()) return;
+  if (problem === 'camera') problem = null;
+  cameraByFlip = false;
+  signal.setCallVideo(!state.localVideo);
+}
+
+/** A flip phone's only camera is on the outside, next to the outside screen, so you close the phone to be in the picture. In a video call, closing it turns the camera on, and opening it turns off a camera that closing turned on. */
+function syncFlip(closed: boolean): void {
+  if (!state || state.phase === 'ended' || !videoSupported()) return;
+  if (!closed) {
+    if (cameraByFlip && state.localVideo) signal.setCallVideo(false);
+    cameraByFlip = false;
+    return;
+  }
+  // Ringing isn't answered yet, and a voice call stays one.
+  if (state.phase === 'incoming' || !(state.video || state.remoteVideo)) return;
+  if (!speaker) toggleSpeaker();
+  if (state.localVideo) return;
+  cameraByFlip = true;
+  signal.setCallVideo(true);
+}
+
 /** Moves the call between the earpiece and the loudspeaker; before the call connects, it picks where it will start. */
 export function toggleSpeaker(): void {
   speaker = !speaker;
@@ -144,7 +181,9 @@ function onState(s: CallState | null): void {
   const fresh = !!s && (!state || state.callId !== s.callId);
   state = s;
   if (fresh) {
-    speaker = false;
+    // Nobody holds the phone to their ear to look at it.
+    speaker = s!.video;
+    cameraByFlip = false;
     problem = null;
     answeringId = null;
     if (s!.direction === 'incoming' && s!.phase === 'incoming' && !ringsHere(s!.peer)) {
@@ -161,6 +200,7 @@ function onState(s: CallState | null): void {
   if (!s) ignoredId = null;
   syncTone(s);
   syncAudio(s);
+  syncVideo(s);
   syncWake(s);
   emit();
 }
@@ -176,7 +216,7 @@ function syncTone(s: CallState | null): void {
       bringToFront();
     }
     if (conv && document.hidden && notifiedConv !== conv.id) {
-      notifyIncomingCall(conv);
+      notifyIncomingCall(conv, s!.video);
       notifiedConv = conv.id;
     }
   } else if (s && s.direction === 'outgoing' && s.phase === 'ringing') {
@@ -210,6 +250,30 @@ function syncAudio(s: CallState | null): void {
   }
 }
 
+/** The camera and the peer's picture run only once the call is connected. */
+function syncVideo(s: CallState | null): void {
+  const live = !!s && s.phase === 'connected';
+  const camera = live && s!.localVideo;
+  const remote = live && s!.remoteVideo;
+  if (!camera && !remote) {
+    if (video) video.stop();
+    video = null;
+    cameraOn = false;
+    return;
+  }
+  const v = video || (video = new CallVideo(signal, emit));
+  v.setRemote(remote);
+  if (camera === cameraOn) return;
+  cameraOn = camera;
+  v.setCamera(camera).catch((e) => {
+    dbg('call: camera failed ' + (e && e.name));
+    if (video !== v || !cameraOn) return;
+    problem = 'camera';
+    cameraByFlip = false;
+    signal.setCallVideo(false);
+  });
+}
+
 function requestWakeLock(topic: string): WakeLock | null {
   const b2g = (navigator as unknown as { b2g?: { requestWakeLock?(topic: string): WakeLock } }).b2g;
   try {
@@ -231,10 +295,10 @@ function hold(lock: WakeLock | null, want: boolean, topic: string): WakeLock | n
   return null;
 }
 
-/** The CPU stays awake for the whole call, and the screen while it rings. */
+/** The CPU stays awake for the whole call, and the screen while it rings or shows video. */
 function syncWake(s: CallState | null): void {
   cpuLock = hold(cpuLock, !!s && s.phase !== 'ended', 'cpu');
-  screenLock = hold(screenLock, !!s && s.phase === 'incoming', 'screen');
+  screenLock = hold(screenLock, !!s && (s.phase === 'incoming' || (s.phase === 'connected' && (s.remoteVideo || s.localVideo))), 'screen');
 }
 
 function emit(): void {
